@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 // Runs the real pipeline and real FFmpeg on a generated video. Database, storage and AI are in-memory fakes.
 import assert from 'node:assert/strict';
 import { mkdtemp, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -161,6 +162,21 @@ await t('YouTube retry uses the saved copy, not YouTube', async () => {
   const fakeMedia = { ...media, async downloadYouTube() { throw new Error('should not be called'); } };
   const r = await processJob({ id: '00000000-aaaa-bbbb-cccc-000000000004', video_id: 'v2', project_id: 'p1' }, { db: ytDb, storage, ai: fakeAi, media: fakeMedia, log: () => {} });
   assert.equal(r.clips, 2);
+});
+
+await t('YouTube on a PC keeps the file locally, no upload, reuses it on retry', async () => {
+  const cache = path.join(tmp, 'cache');
+  const ytDb = { ...db,
+    async video() { return { id: 'v3', project_id: 'p1', user_id: 'u1', source_type: 'youtube', source_url: 'https://youtu.be/AAAAAAAAAAA', storage_key: 'pending' }; },
+    async setSource() { throw new Error('should not upload a copy'); } };
+  let downloads = 0;
+  const fakeMedia = { ...media, async downloadYouTube(url, dir) { downloads++; const f = path.join(dir, 'source.mp4'); await copyFile(src, f); return f; } };
+  const failingAi = { ...fakeAi, async pickClips() { throw new Error('boom'); } };
+  await assert.rejects(processJob({ id: '00000000-aaaa-bbbb-cccc-000000000005', video_id: 'v3', project_id: 'p1' }, { db: ytDb, storage, ai: failingAi, media: fakeMedia, log: () => {}, sourceCacheDir: cache }), /boom/);
+  assert.ok(existsSync(path.join(cache, 'v3', 'done')), 'kept for the retry');
+  const r = await processJob({ id: '00000000-aaaa-bbbb-cccc-000000000006', video_id: 'v3', project_id: 'p1' }, { db: ytDb, storage, ai: fakeAi, media: fakeMedia, log: () => {}, sourceCacheDir: cache });
+  assert.equal(downloads, 1); assert.equal(r.clips, 2);
+  assert.ok(!existsSync(path.join(cache, 'v3')), 'cleaned up after success');
 });
 
 await t('yt-dlp: bot block gives a clear message; success finds the file', async () => {

@@ -1,5 +1,6 @@
 // One job, start to finish: download, transcribe, pick moments, render 9:16 clips, upload, record.
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,8 @@ import * as ai from './ai.mjs';
 
 const UPLOAD_BUCKET = process.env.UPLOAD_BUCKET ?? 'mediaclip-uploads';
 const OUTPUT_BUCKET = process.env.OUTPUT_BUCKET ?? 'mediaclip-outputs';
+// When set (the Windows worker sets it), YouTube downloads are kept on this computer for retries
+// instead of being uploaded to storage, which is slow on home internet.
 const MAX_SECONDS = Number(process.env.MAX_VIDEO_SECONDS ?? 3 * 3600);
 
 // deps: { db, storage, ai?, media?, log? } so tests can swap in fakes.
@@ -34,7 +37,26 @@ export async function processJob(job, deps) {
     const base = `users/${encodeURIComponent(video.user_id)}/projects/${video.project_id}`;
 
     let src;
-    if (video.source_type === 'youtube' && (!video.storage_key || video.storage_key === 'pending')) {
+    let cacheDir = null;
+    const fromYouTube = video.source_type === 'youtube' && (!video.storage_key || video.storage_key === 'pending');
+    const cacheRoot = deps.sourceCacheDir ?? process.env.SOURCE_CACHE_DIR;
+    if (fromYouTube && cacheRoot) {
+      cacheDir = path.join(cacheRoot, video.id);
+      const cached = existsSync(path.join(cacheDir, 'done'))
+        ? (await readdir(cacheDir)).find((f) => /^source\.(mp4|mkv|webm)$/.test(f)) : null;
+      if (cached) {
+        src = path.join(cacheDir, cached);
+        await step(7, 'Using the copy already downloaded on this computer');
+      } else {
+        await rm(cacheDir, { recursive: true, force: true });
+        await mkdir(cacheDir, { recursive: true });
+        await step(1, 'Downloading from YouTube');
+        src = await M.downloadYouTube(video.source_url, cacheDir, {
+          onProgress: (f, i) => step(1 + f * 8, `Downloading from YouTube: ${Math.floor(f * 100)}%${i?.total && i.total !== 'NA' ? ` of ${i.total}` : ''}`, { frequent: true }),
+        });
+        await writeFile(path.join(cacheDir, 'done'), new Date().toISOString());
+      }
+    } else if (fromYouTube) {
       // First attempt: fetch from YouTube, then keep a copy in our bucket so a retry doesn't download it again.
       await step(1, 'Downloading from YouTube');
       src = await M.downloadYouTube(video.source_url, dir, {
@@ -99,6 +121,7 @@ export async function processJob(job, deps) {
     }
 
     await db.complete(job, made);
+    if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
     log(`done, ${made} clip(s)`);
     return { clips: made };
   } finally {

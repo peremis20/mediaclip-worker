@@ -73,13 +73,17 @@ export function progressParser(onProgress) {
   };
 }
 
+export function formatFor(h) {
+  return `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/bv*[height<=${h}]+ba/b[height<=${h}]/b`;
+}
+
 async function downloadOnce(url, dir, extra, onProgress) {
   try {
     await run('yt-dlp', [
       ...extra,
       '--no-playlist', '--newline', '--progress', '--no-part', '--no-mtime', '--restrict-filenames',
       '--progress-template', 'download:MCPROG %(progress._percent_str)s %(progress._downloaded_bytes_str)s %(progress._total_bytes_str,progress._total_bytes_estimate_str)s',
-      '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
+      '-f', formatFor(Number(process.env.YTDLP_MAX_HEIGHT) || 1080),
       '--merge-output-format', 'mp4',
       '-o', path.join(dir, 'source.%(ext)s'),
       url,
