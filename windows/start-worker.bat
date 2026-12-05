@@ -1,8 +1,9 @@
 @echo off
 title MediaClip Worker
 cd /d "%~dp0.."
+set "PATH=%CD%\tools\node;%CD%\tools\ffmpeg;%CD%\tools;%PATH%"
 echo Updating yt-dlp (YouTube changes often)...
-winget upgrade --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements >nul 2>&1
+yt-dlp.exe -U >nul 2>&1
 :run
 node --env-file=settings.env src\worker.mjs --loop
 echo.
