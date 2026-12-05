@@ -5,6 +5,9 @@ import { createDb } from './db.mjs';
 import { createStorage } from './storage.mjs';
 import { processJob } from './pipeline.mjs';
 import { transcriber } from './ai.mjs';
+import { loadSettings } from './env.mjs';
+
+if (process.env.MEDIACLIP_SETTINGS) loadSettings(process.env.MEDIACLIP_SETTINGS);
 
 const args = new Set(process.argv.slice(2));
 const loop = args.has('--loop');
