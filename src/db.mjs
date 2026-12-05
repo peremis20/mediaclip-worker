@@ -85,7 +85,9 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
     async fail(job, message) {
       const final = job.attempts >= MAX_ATTEMPTS;
       await q(
-        `UPDATE jobs SET status = $1, error = $2, updated_at = now(), finished_at = CASE WHEN $1 = 'failed' THEN now() END WHERE id = $3`,
+        `UPDATE jobs SET status = $1::varchar, error = $2::text, updated_at = now(),
+                finished_at = CASE WHEN $1::varchar = 'failed' THEN now() END
+         WHERE id = $3::uuid`,
         [final ? 'failed' : 'queued', String(message).slice(0, 1000), job.id],
       );
       if (final) {

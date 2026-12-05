@@ -37,6 +37,21 @@ export async function probe(file) {
 // Downloads a YouTube video (up to 1080p) with yt-dlp. Only called for videos the API has confirmed the user owns.
 export async function downloadYouTube(url, dir) {
   const extra = (process.env.YTDLP_EXTRA_ARGS ?? '--js-runtimes node').split(/\s+/).filter(Boolean);
+  // YouTube treats its player apps differently; if the default is refused, try the other ones before giving up.
+  const clients = [null, 'tv,web_safari', 'mweb', 'web_embedded'];
+  let lastErr;
+  for (const client of clients) {
+    try {
+      return await downloadOnce(url, dir, client ? [...extra, '--extractor-args', `youtube:player_client=${client}`] : extra);
+    } catch (e) {
+      lastErr = e;
+      if (!/blocked the download/.test(e.message)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
+async function downloadOnce(url, dir, extra) {
   try {
     await run('yt-dlp', [
       ...extra,
