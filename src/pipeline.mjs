@@ -17,6 +17,17 @@ export async function processJob(job, deps) {
   const M = deps.media ?? media;
   const log = deps.log ?? ((...a) => console.log(`[job ${job.id.slice(0, 8)}]`, ...a));
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mediaclip-'));
+  // One place for progress: prints a line in the worker window and updates the bar on the dashboard.
+  // Frequent updates (download percent) are throttled to one every few seconds.
+  let lastSave = 0;
+  let lastLine = '';
+  const step = async (pct, detail, { frequent = false } = {}) => {
+    const now = Date.now();
+    if (frequent && now - lastSave < 4000) return;
+    lastSave = now;
+    if (detail !== lastLine) { log(`${Math.round(pct)}% ${detail}`); lastLine = detail; }
+    try { await db.progress(job.id, pct, detail); } catch (e) { log('progress update failed:', e.message); }
+  };
   try {
     const video = await db.video(job.video_id);
     if (!video) throw new Error('Video not found');
@@ -25,17 +36,22 @@ export async function processJob(job, deps) {
     let src;
     if (video.source_type === 'youtube' && (!video.storage_key || video.storage_key === 'pending')) {
       // First attempt: fetch from YouTube, then keep a copy in our bucket so a retry doesn't download it again.
-      log('downloading from YouTube', video.source_url);
-      src = await M.downloadYouTube(video.source_url, dir);
+      await step(1, 'Downloading from YouTube');
+      src = await M.downloadYouTube(video.source_url, dir, {
+        onProgress: (f, i) => step(1 + f * 6, `Downloading from YouTube: ${Math.floor(f * 100)}%${i?.total && i.total !== 'NA' ? ` of ${i.total}` : ''}`, { frequent: true }),
+      });
       const key = `${base}/videos/${video.id}/source${path.extname(src)}`;
-      await storage.uploadFile(UPLOAD_BUCKET, key, src, 'video/mp4');
+      await step(7, 'Saving a copy to MediaClip storage');
+      await storage.uploadFile(UPLOAD_BUCKET, key, src, 'video/mp4', {
+        onProgress: (f) => step(7 + f * 3, `Saving a copy to MediaClip storage: ${Math.floor(f * 100)}%`, { frequent: true }),
+      });
       await db.setSource(video.id, key, (await stat(src)).size);
     } else {
-      log('downloading', video.storage_key);
+      await step(2, 'Getting your video');
       src = path.join(dir, 'source' + (path.extname(video.storage_key) || '.mp4'));
       await storage.download(UPLOAD_BUCKET, video.storage_key, src);
     }
-    await db.progress(job.id, 10);
+    await step(10, 'Checking the video');
 
     const info = await M.probe(src);
     log('probed', info);
@@ -44,22 +60,19 @@ export async function processJob(job, deps) {
     if (info.duration > MAX_SECONDS) throw new Error(`Video is longer than the ${Math.round(MAX_SECONDS / 60)} minute limit`);
     await db.videoInfo(video.id, { duration: info.duration });
 
-    log('extracting audio');
+    await step(12, 'Pulling out the audio');
     const chunks = await M.extractAudioChunks(src, dir);
-    await db.progress(job.id, 15);
+    await step(15, 'Writing the transcript');
 
     log(`transcribing ${chunks.length} chunk(s)`);
-    const transcript = await A.transcribe(chunks, { onProgress: (f) => db.progress(job.id, 15 + f * 35) });
+    const transcript = await A.transcribe(chunks, { onProgress: (f) => step(15 + f * 35, `Writing the transcript: ${Math.floor(f * 100)}%`) });
     if (!transcript.segments.length) throw new Error('No speech was found in the video');
     const transcriptKey = `${base}/videos/${video.id}/transcript.json`;
     await storage.uploadBuffer(OUTPUT_BUCKET, transcriptKey, Buffer.from(JSON.stringify(transcript)), 'application/json');
     await db.videoInfo(video.id, { transcriptKey, language: transcript.language });
-    await db.progress(job.id, 52);
-
-    log('picking clips');
+    await step(52, 'Picking the best moments');
     const picks = await A.pickClips(transcript.segments, info.duration);
-    log(`picked ${picks.length} clip(s)`);
-    await db.progress(job.id, 58);
+    await step(58, `Found ${picks.length} moment${picks.length === 1 ? '' : 's'}, making clips`);
 
     await db.clearClips(video.id);
     const words = M.wordsFromSegments(transcript.segments);
@@ -70,7 +83,7 @@ export async function processJob(job, deps) {
       const out = path.join(dir, `clip_${i}.mp4`);
       const thumb = path.join(dir, `clip_${i}.jpg`);
       await M.writeText(assFile, M.buildAss(words, c.start, c.end));
-      log(`rendering clip ${i + 1}/${picks.length}: ${c.start.toFixed(1)}-${c.end.toFixed(1)} "${c.title}"`);
+      await step(58 + (40 * i) / picks.length, `Making clip ${i + 1} of ${picks.length}: ${c.title}`);
       await M.renderClip({ src, out, start: c.start, end: c.end, assFile, hasAudio: info.hasAudio });
       await M.thumbnail(out, thumb);
       const storageKey = `${base}/clips/${clipId}.mp4`;
@@ -83,7 +96,6 @@ export async function processJob(job, deps) {
         score: c.score, storageKey, thumbnailKey, start: c.start, end: c.end, transcriptText: text.slice(0, 5000),
       });
       made++;
-      await db.progress(job.id, 58 + (40 * made) / picks.length);
     }
 
     await db.complete(job, made);

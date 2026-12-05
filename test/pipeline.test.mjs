@@ -180,3 +180,11 @@ await t('yt-dlp: bot block gives a clear message; success finds the file', async
 });
 
 console.log(`\nALL ${pass} TESTS PASSED`);
+
+{
+  const seen = [];
+  const parse = media.progressParser((f, i) => seen.push([Math.round(f * 100), i.total]));
+  for (const l of ['[youtube] x', 'MCPROG  10.0% 10MiB 100MiB', 'MCPROG 100.0% 100MiB 100MiB', 'MCPROG   5.0% 1MiB 9MiB', 'MCPROG 100% 9MiB 9MiB', 'MCPROG N/A NA NA']) parse(l);
+  assert.deepEqual(seen, [[9, '100MiB'], [90, '100MiB'], [91, '9MiB'], [100, '9MiB']]);
+  console.log('ok download progress reads both yt-dlp files');
+}

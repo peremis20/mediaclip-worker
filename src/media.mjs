@@ -3,12 +3,18 @@ import { spawn } from 'node:child_process';
 import { readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export function run(cmd, args, { timeoutMs = 60 * 60_000, cwd } = {}) {
+export function run(cmd, args, { timeoutMs = 60 * 60_000, cwd, onLine } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true });
     let out = '';
     let err = '';
-    p.stdout.on('data', (d) => { out += d; });
+    let partial = '';
+    p.stdout.on('data', (d) => {
+      if (!onLine) { out += d; return; }
+      const lines = (partial + d).split(/\r?\n|\r/);
+      partial = lines.pop();
+      for (const l of lines) if (l.trim()) onLine(l);
+    });
     p.stderr.on('data', (d) => { err = (err + d).slice(-8000); });
     const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -35,14 +41,14 @@ export async function probe(file) {
 }
 
 // Downloads a YouTube video (up to 1080p) with yt-dlp. Only called for videos the API has confirmed the user owns.
-export async function downloadYouTube(url, dir) {
+export async function downloadYouTube(url, dir, { onProgress } = {}) {
   const extra = (process.env.YTDLP_EXTRA_ARGS ?? '--js-runtimes node').split(/\s+/).filter(Boolean);
   // YouTube treats its player apps differently; if the default is refused, try the other ones before giving up.
   const clients = [null, 'tv,web_safari', 'mweb', 'web_embedded'];
   let lastErr;
   for (const client of clients) {
     try {
-      return await downloadOnce(url, dir, client ? [...extra, '--extractor-args', `youtube:player_client=${client}`] : extra);
+      return await downloadOnce(url, dir, client ? [...extra, '--extractor-args', `youtube:player_client=${client}`] : extra, onProgress);
     } catch (e) {
       lastErr = e;
       if (!/blocked the download/.test(e.message)) throw e;
@@ -51,16 +57,33 @@ export async function downloadYouTube(url, dir) {
   throw lastErr;
 }
 
-async function downloadOnce(url, dir, extra) {
+// yt-dlp fetches the picture and the sound as two files; the picture is most of the size, so it counts for 90%.
+export function progressParser(onProgress) {
+  let part = 0;
+  let last = 0;
+  return (line) => {
+    const m = /^MCPROG\s+([\d.]+)%?\s+(\S+)\s+(\S+)/.exec(line.trim());
+    if (!m) return;
+    const pct = Number(m[1]);
+    if (!Number.isFinite(pct)) return;
+    if (pct + 20 < last) part++;
+    last = pct;
+    const overall = part === 0 ? pct * 0.9 : 90 + Math.min(pct, 100) * 0.1;
+    onProgress?.(Math.min(100, overall) / 100, { downloaded: m[2], total: m[3], part });
+  };
+}
+
+async function downloadOnce(url, dir, extra, onProgress) {
   try {
     await run('yt-dlp', [
       ...extra,
-      '--no-playlist', '--no-progress', '--no-part', '--no-mtime', '--restrict-filenames',
+      '--no-playlist', '--newline', '--progress', '--no-part', '--no-mtime', '--restrict-filenames',
+      '--progress-template', 'download:MCPROG %(progress._percent_str)s %(progress._downloaded_bytes_str)s %(progress._total_bytes_str,progress._total_bytes_estimate_str)s',
       '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
       '--merge-output-format', 'mp4',
       '-o', path.join(dir, 'source.%(ext)s'),
       url,
-    ], { timeoutMs: 90 * 60_000 });
+    ], { timeoutMs: 3 * 60 * 60_000, onLine: progressParser(onProgress) });
   } catch (e) {
     const msg = String(e.message);
     if (/confirm you.?re not a bot|Sign in to confirm|HTTP Error 429/i.test(msg)) {

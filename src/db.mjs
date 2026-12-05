@@ -19,7 +19,7 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
     // JOB_SOURCES limits which videos this worker takes, e.g. "upload" on GitHub (YouTube blocks its servers).
     async claimJob(sources = jobSources()) {
       const rows = await q(
-        `UPDATE jobs SET status = 'running', progress = 1, error = NULL, attempts = attempts + 1,
+        `UPDATE jobs SET status = 'running', progress = 1, error = NULL, detail = 'Starting', attempts = attempts + 1,
                 started_at = now(), updated_at = now()
          WHERE id = (
            SELECT id FROM jobs
@@ -38,8 +38,10 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
       return rows[0] ?? null;
     },
 
-    async progress(jobId, pct) {
-      await q('UPDATE jobs SET progress = $1, updated_at = now() WHERE id = $2', [Math.max(1, Math.min(99, Math.round(pct))), jobId]);
+    // detail is the plain words shown under the progress bar, e.g. "Downloading from YouTube: 34%".
+    async progress(jobId, pct, detail) {
+      await q('UPDATE jobs SET progress = $1, detail = COALESCE($2, detail), updated_at = now() WHERE id = $3',
+        [Math.max(1, Math.min(99, Math.round(pct))), detail ?? null, jobId]);
     },
 
     async video(videoId) {
@@ -81,7 +83,7 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
     },
 
     async complete(job, clipCount) {
-      await q(`UPDATE jobs SET status = 'completed', progress = 100, error = NULL, finished_at = now(), updated_at = now() WHERE id = $1`, [job.id]);
+      await q(`UPDATE jobs SET status = 'completed', progress = 100, error = NULL, detail = NULL, finished_at = now(), updated_at = now() WHERE id = $1`, [job.id]);
       await q(`UPDATE videos SET status = 'processed' WHERE id = $1`, [job.video_id]);
       await q(
         `UPDATE projects SET status = $1 WHERE id = $2
