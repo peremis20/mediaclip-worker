@@ -1,0 +1,41 @@
+name: MediaClip worker
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'   # check the queue every 10 minutes
+  workflow_dispatch: {}       # "Run workflow" button for a manual run
+
+concurrency:
+  group: mediaclip-worker
+  cancel-in-progress: false
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      STORAGE_ENDPOINT: ${{ secrets.STORAGE_ENDPOINT }}
+      STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+      STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+      STORAGE_REGION: us-east-2
+      NEON_AI_GATEWAY_BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
+      NEON_AI_GATEWAY_TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      MAX_RUN_MINUTES: '300'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - id: queue
+        run: node src/check.mjs
+      - if: steps.queue.outputs.has_jobs == 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pipx install "yt-dlp[default]"
+          yt-dlp --version
+      - if: steps.queue.outputs.has_jobs == 'true'
+        run: node src/worker.mjs --until-empty
