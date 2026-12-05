@@ -4,6 +4,11 @@ import pg from 'pg';
 const STALE_MINUTES = 45; // a running job with no progress for this long is assumed dead and retried
 const MAX_ATTEMPTS = 3;
 
+export function jobSources(value = process.env.JOB_SOURCES) {
+  const list = String(value ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  return list.length ? list : null;
+}
+
 export function createDb(connectionString = process.env.DATABASE_URL) {
   const pool = new pg.Pool({ connectionString, max: 3, ssl: { rejectUnauthorized: true } });
   const q = async (sql, params = []) => (await pool.query(sql, params)).rows;
@@ -11,7 +16,8 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
   return {
     close: () => pool.end(),
 
-    async claimJob() {
+    // JOB_SOURCES limits which videos this worker takes, e.g. "upload" on GitHub (YouTube blocks its servers).
+    async claimJob(sources = jobSources()) {
       const rows = await q(
         `UPDATE jobs SET status = 'running', progress = 1, error = NULL, attempts = attempts + 1,
                 started_at = now(), updated_at = now()
@@ -21,10 +27,13 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
              AND (status = 'queued'
                   OR (status = 'running' AND updated_at < now() - interval '${STALE_MINUTES} minutes'))
              AND attempts < ${MAX_ATTEMPTS}
+             AND ($1::text[] IS NULL OR EXISTS (
+                   SELECT 1 FROM videos v WHERE v.id = jobs.video_id AND v.source_type = ANY($1::text[])))
            ORDER BY created_at
            FOR UPDATE SKIP LOCKED
            LIMIT 1)
          RETURNING *`,
+        [sources],
       );
       return rows[0] ?? null;
     },

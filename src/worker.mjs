@@ -1,6 +1,6 @@
 // MediaClip video worker.
 //   node src/worker.mjs --until-empty   process queued jobs, exit when none are left (GitHub Actions)
-//   node src/worker.mjs --loop          keep polling forever (a paid server or container)
+//   node src/worker.mjs --loop          keep polling forever (your own PC, a paid server or container)
 import { createDb } from './db.mjs';
 import { createStorage } from './storage.mjs';
 import { processJob } from './pipeline.mjs';
@@ -22,11 +22,12 @@ let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
 
-console.log(`MediaClip worker started (${loop ? 'loop' : 'until empty'}), transcription: ${transcriber().name}`);
+console.log(`MediaClip worker started (${loop ? 'loop' : 'until empty'}), transcription: ${transcriber().name}, sources: ${process.env.JOB_SOURCES || 'all'}`);
+if (loop) console.log('Waiting for jobs. Leave this window open. Press Ctrl+C to stop.');
 let processed = 0;
 try {
   while (!stopping) {
-    if (Date.now() - startedAt > maxMinutes * 60_000) { console.log('Time budget used up, stopping'); break; }
+    if (maxMinutes > 0 && Date.now() - startedAt > maxMinutes * 60_000) { console.log('Time budget used up, stopping'); break; }
     const job = await db.claimJob();
     if (!job) {
       if (!loop) break;

@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import { readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export function run(cmd, args, { timeoutMs = 60 * 60_000 } = {}) {
+export function run(cmd, args, { timeoutMs = 60 * 60_000, cwd } = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true });
     let out = '';
     let err = '';
     p.stdout.on('data', (d) => { out += d; });
@@ -156,7 +156,7 @@ function assEscape(text) {
 }
 
 // ASS subtitle file for one clip; times are relative to the clip start.
-export function buildAss(words, clipStart, clipEnd, { font = 'DejaVu Sans' } = {}) {
+export function buildAss(words, clipStart, clipEnd, { font = process.platform === 'win32' ? 'Arial' : 'DejaVu Sans' } = {}) {
   const inClip = words
     .filter((w) => w.end > clipStart && w.start < clipEnd)
     .map((w) => ({ word: w.word, start: Math.max(0, w.start - clipStart), end: Math.min(clipEnd, w.end) - clipStart }));
@@ -177,7 +177,8 @@ export function buildAss(words, clipStart, clipEnd, { font = 'DejaVu Sans' } = {
 // 1080x1920: the source scaled to fit in the middle, over a blurred, filled copy of itself, with captions on top.
 export async function renderClip({ src, out, start, end, assFile, hasAudio = true }) {
   const dur = Math.max(0.5, end - start);
-  const assPath = assFile.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+  // ffmpeg runs inside the caption file's folder so the filter only sees a plain file name (no Windows drive letter to escape).
+  const assPath = path.basename(assFile).replace(/'/g, "\\'");
   const filter =
     '[0:v]split=2[bg][fg];' +
     '[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:2,eq=brightness=-0.08[bgb];' +
@@ -189,7 +190,7 @@ export async function renderClip({ src, out, start, end, assFile, hasAudio = tru
   ];
   if (hasAudio) args.push('-map', '0:a:0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2');
   args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart', out);
-  await run('ffmpeg', args);
+  await run('ffmpeg', args, { cwd: path.dirname(assFile) });
 }
 
 export async function thumbnail(clipFile, out) {

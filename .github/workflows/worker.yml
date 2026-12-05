@@ -23,6 +23,7 @@ jobs:
       NEON_AI_GATEWAY_TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       MAX_RUN_MINUTES: '300'
+      JOB_SOURCES: upload        # YouTube blocks GitHub's servers, so YouTube links go to the worker on your PC
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
